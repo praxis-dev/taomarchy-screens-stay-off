@@ -23,11 +23,11 @@ The monitor still reconnects every few seconds; it just gets no picture.
 Clone the repository, then add the line below to `~/.config/hypr/bindings.lua`:
 
 ```bash
-git clone https://github.com/praxis-dev/omarchy-screens-stay-off ~/.local/share/omarchy-screens-stay-off
+git clone https://github.com/praxis-dev/taomarchy-screens-stay-off ~/.local/share/taomarchy-screens-stay-off
 ```
 
 ```lua
-dofile(os.getenv("HOME") .. "/.local/share/omarchy-screens-stay-off/screens-stay-off.lua")
+dofile(os.getenv("HOME") .. "/.local/share/taomarchy-screens-stay-off/screens-stay-off.lua")
 ```
 
 Remove the line to uninstall.
