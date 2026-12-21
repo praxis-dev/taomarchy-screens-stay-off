@@ -34,6 +34,15 @@ local M = {
   -- of being taken for a key press (Omarchy lights it as it turns it on).
   standin_wait_s = 15,
   settle_s = 4,
+  -- A screen given back may not come: a monitor in deep sleep drops off the
+  -- cable as it is woken, and Hyprland leaves it disabled. It is given back
+  -- again every `retry_ms`, `retries` times, and after that, if its cable is
+  -- still connected, by a reload of the configuration.
+  retry_ms = 2000,
+  retries = 10,
+  -- Where the kernel says whether a connector has a monitor: %d is the card,
+  -- %s the connector name.
+  cable_path = "/sys/class/drm/card%d-%s/status",
   -- Where the lid says whether it is closed.
   lid_paths = { "/proc/acpi/button/lid/LID/state", "/proc/acpi/button/lid/LID0/state" },
   -- A file to write what happens to, for testing; nil for none.
@@ -121,11 +130,73 @@ local function lid_closed()
   return false
 end
 
+-- Screens given back that Hyprland has not taken yet: name -> tries left.
+local returning = {}
+local retrying = false
+
+local function present(name)
+  for _, monitor in ipairs(hl.get_monitors()) do
+    if monitor.name == name then
+      return true
+    end
+  end
+  return false
+end
+
+local function cable_connected(name)
+  for card = 0, 7 do
+    local file = io.open(M.cable_path:format(card, name), "r")
+    if file then
+      local text = file:read("*l") or ""
+      file:close()
+      return text == "connected"
+    end
+  end
+  return false
+end
+
+local retry
+
+local function retry_again()
+  if not retrying and next(returning) ~= nil then
+    retrying = true
+    hl.timer(retry, { timeout = M.retry_ms, type = "oneshot" })
+  end
+end
+
+retry = function()
+  retrying = false
+  local reload = false
+  for name, left in pairs(returning) do
+    if held[name] or present(name) then
+      returning[name] = nil
+    elseif left > 0 then
+      returning[name] = left - 1
+      hl.monitor({ output = name, disabled = false })
+      log("returned " .. name .. " again")
+    else
+      returning[name] = nil
+      if cable_connected(name) then
+        reload = true
+        log(name .. " did not come back: reloading")
+      else
+        log(name .. " did not come back: not connected")
+      end
+    end
+  end
+  if reload then
+    hl.exec_cmd("hyprctl reload")
+  end
+  retry_again()
+end
+
 local function release(why)
   for name in pairs(held) do
     hl.monitor({ output = name, disabled = false })
     log("returned " .. name .. " (" .. why .. ")")
+    returning[name] = M.retries
   end
+  retry_again()
   held = {}
   standin_until = 0
   settle_until = 0

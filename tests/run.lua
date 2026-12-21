@@ -18,6 +18,7 @@ end
 local real_open = io.open
 io.open = function(path, mode)
   if path:match("^/proc/acpi/button/lid/") then path = lid end
+  if path:match("^/sys/class/drm/") then path = dir .. "/cable" end
   return real_open(path, mode)
 end
 
@@ -27,12 +28,13 @@ os.time = function() return clock end
 
 -- A fresh Hyprland: screens, the handlers the script registers, what it did.
 local function start(monitors)
-  local world = { monitors = monitors, handlers = {}, timers = {}, rules = {}, dispatched = {} }
+  local world = { monitors = monitors, handlers = {}, timers = {}, rules = {}, dispatched = {}, commands = {} }
   hl = {
     get_monitors = function() return world.monitors end,
     on = function(event, fn) world.handlers[event] = fn end,
     timer = function(fn, options) table.insert(world.timers, { fn = fn, timeout = options.timeout }) end,
     monitor = function(rule) table.insert(world.rules, rule) end,
+    exec_cmd = function(command) table.insert(world.commands, command) end,
     dispatch = function(what) table.insert(world.dispatched, what) end,
     dsp = { dpms = function(args) return args end },
   }
@@ -164,5 +166,46 @@ write(lid, "state:      open\n")
 w.monitors[1].dpms_status = true
 w.tick(500)
 check("lid opened: the lit screen is kept and the other returns", #w.dispatched == 0 and w.last_rule().disabled == false)
+
+-- A screen given back that Hyprland does not take (monitor in deep sleep).
+write(dir .. "/cable", "connected\n")
+w = start({ screen("eDP-1", false) })
+w.handlers["monitor.removed"](screen("HDMI-A-1", false))
+w.monitors[1].dpms_status = true
+w.tick(500)
+check("given back once", #w.rules == 2)
+w.tick(2000)
+check("not there after a while: given back again", #w.rules == 3 and w.last_rule().disabled == false)
+table.insert(w.monitors, screen("HDMI-A-1", true))
+w.tick(2000)
+w.tick(2000)
+check("once it is there, nothing more", #w.rules == 3 and #w.timers == 0 and #w.commands == 0)
+
+w = start({ screen("eDP-1", false) })
+w.handlers["monitor.removed"](screen("HDMI-A-1", false))
+w.monitors[1].dpms_status = true
+w.tick(500)
+for _ = 1, 10 do w.tick(2000) end
+check("ten more tries, no reload yet", #w.rules == 12 and #w.commands == 0)
+w.tick(2000)
+check("still connected and not back: the configuration is reloaded", #w.commands == 1 and w.commands[1] == "hyprctl reload" and #w.timers == 0)
+
+write(dir .. "/cable", "disconnected\n")
+w = start({ screen("eDP-1", false) })
+w.handlers["monitor.removed"](screen("HDMI-A-1", false))
+w.monitors[1].dpms_status = true
+w.tick(500)
+for _ = 1, 11 do w.tick(2000) end
+check("unplugged for real: no reload", #w.commands == 0 and #w.timers == 0)
+
+w = start({ screen("eDP-1", false) })
+w.handlers["monitor.removed"](screen("HDMI-A-1", false))
+w.monitors[1].dpms_status = true
+w.tick(500)
+w.monitors[1].dpms_status = false
+w.handlers["monitor.removed"](screen("HDMI-A-1", false))
+w.tick(2000)
+check("set aside again meanwhile: not given back", w.last_rule().disabled == true)
+os.remove(state)
 
 os.exit(failed == 0 and 0 or 1)

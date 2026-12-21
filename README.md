@@ -17,6 +17,11 @@ does not take it back when it reconnects. It returns as soon as a screen is
 lit again, by a key press or a mouse move. In between nothing connects or
 disconnects, so the bar and the lock screen are not rebuilt every few seconds.
 
+A monitor in deep sleep may drop off the cable once more as it is woken, and
+then stays dark. So the screen is given back again every two seconds until it
+is there, and after ten tries, if its cable is still connected, by a reload of
+Hyprland's configuration.
+
 On a laptop with its lid closed the external screen is the only one. Omarchy
 then turns the laptop screen on in its place; it is turned off again at once
 and waits, dark under the lid, for a key press. The key press brings the
