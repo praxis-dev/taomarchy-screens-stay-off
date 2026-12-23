@@ -35,11 +35,19 @@ local M = {
   standin_wait_s = 15,
   settle_s = 4,
   -- A screen given back may not come: a monitor in deep sleep drops off the
-  -- cable as it is woken, and Hyprland leaves it disabled. It is given back
-  -- again every `retry_ms`, `retries` times, and after that, if its cable is
-  -- still connected, by a reload of the configuration.
+  -- cable as it is woken, and Hyprland leaves it disabled, or lists it with no
+  -- picture (a size of 0). It is given back again every `retry_ms`, `retries`
+  -- times, and after that, if its cable is still connected, by a reload of the
+  -- configuration, and then again `retries_after_reload` times. A screen is
+  -- back when it has a picture, not when Hyprland lists it.
   retry_ms = 2000,
   retries = 10,
+  retries_after_reload = 60,
+  -- How long after a screen is added to look whether it has a picture, and
+  -- how long a screen is turned off before it is turned on again to make
+  -- Hyprland set its mode anew.
+  check_ms = 3000,
+  cycle_ms = 300,
   -- Where the kernel says whether a connector has a monitor: %d is the card,
   -- %s the connector name.
   cable_path = "/sys/class/drm/card%d-%s/status",
@@ -133,14 +141,85 @@ end
 -- Screens given back that Hyprland has not taken yet: name -> tries left.
 local returning = {}
 local retrying = false
+-- The ones a reload was already tried for: name -> true.
+local reloaded = {}
+-- What a screen looked like when it was last seen with a picture: name ->
+-- { mode, position, scale }, so that it is given back as it was.
+local shape = {}
+local RETURNING = STATE .. ".returning"
 
-local function present(name)
+local function sized(monitor)
+  return (monitor.width or 1) > 0 and (monitor.height or 1) > 0
+end
+
+local function remember(monitor)
+  if not monitor or not monitor.name or not monitor.width or not sized(monitor) then
+    return
+  end
+  local rate = monitor.refresh_rate
+  shape[monitor.name] = {
+    mode = monitor.width .. "x" .. monitor.height .. (rate and rate > 0 and ("@" .. string.format("%.2f", rate)) or ""),
+    position = (monitor.x and monitor.y) and (monitor.x .. "x" .. monitor.y) or "auto",
+    scale = monitor.scale or "auto",
+  }
+end
+
+local function remember_all()
+  for _, monitor in ipairs(hl.get_monitors()) do
+    remember(monitor)
+  end
+end
+
+-- The rule that gives a screen back: with its mode, place and scale, since a
+-- rule with none of them can leave the screen listed and dark.
+local function back(name)
+  local was = shape[name] or {}
+  return { output = name, disabled = false, mode = was.mode or "preferred", position = was.position or "auto", scale = was.scale or "auto" }
+end
+
+local function listed(name)
   for _, monitor in ipairs(hl.get_monitors()) do
     if monitor.name == name then
-      return true
+      return monitor
     end
   end
-  return false
+  return nil
+end
+
+-- There, with a picture.
+local function present(name)
+  local monitor = listed(name)
+  return monitor ~= nil and sized(monitor)
+end
+
+local function save_returning()
+  if next(returning) == nil then
+    os.remove(RETURNING)
+    return
+  end
+  local file = io.open(RETURNING, "w")
+  if file then
+    for name in pairs(returning) do
+      local rule = back(name)
+      file:write(name, "\t", tostring(rule.mode), "\t", tostring(rule.position), "\t", tostring(rule.scale), "\t", reloaded[name] and "1" or "0", "\n")
+    end
+    file:close()
+  end
+end
+
+-- Give a screen back. One that is listed with no picture is turned off first:
+-- the same rule twice changes nothing.
+local function give_back(name)
+  if listed(name) then
+    hl.monitor({ output = name, disabled = true })
+    hl.timer(function()
+      if not held[name] then
+        hl.monitor(back(name))
+      end
+    end, { timeout = M.cycle_ms, type = "oneshot" })
+  else
+    hl.monitor(back(name))
+  end
 end
 
 local function cable_connected(name)
@@ -170,37 +249,51 @@ retry = function()
   for name, left in pairs(returning) do
     if held[name] or present(name) then
       returning[name] = nil
+      reloaded[name] = nil
+      log(name .. " is back")
+    elseif not cable_connected(name) then
+      returning[name] = nil
+      reloaded[name] = nil
+      log(name .. " did not come back: not connected")
     elseif left > 0 then
       returning[name] = left - 1
-      hl.monitor({ output = name, disabled = false })
-      log("returned " .. name .. " again")
-    else
+      give_back(name)
+      log("returned " .. name .. " again" .. (listed(name) and " (it was listed with no picture)" or ""))
+    elseif reloaded[name] then
       returning[name] = nil
-      if cable_connected(name) then
-        reload = true
-        log(name .. " did not come back: reloading")
-      else
-        log(name .. " did not come back: not connected")
-      end
+      reloaded[name] = nil
+      log(name .. " did not come back after a reload either: given up")
+    else
+      reloaded[name] = true
+      reload = true
+      log(name .. " did not come back: reloading")
     end
   end
+  save_returning()
   if reload then
+    -- the script starts anew with the reload and carries on from the file
+    for name in pairs(returning) do
+      returning[name] = nil
+    end
     hl.exec_cmd("hyprctl reload")
+    return
   end
   retry_again()
 end
 
 local function release(why)
   for name in pairs(held) do
-    hl.monitor({ output = name, disabled = false })
+    hl.monitor(back(name))
     log("returned " .. name .. " (" .. why .. ")")
     returning[name] = M.retries
+    reloaded[name] = nil
   end
-  retry_again()
   held = {}
   standin_until = 0
   settle_until = 0
   save()
+  save_returning()
+  retry_again()
 end
 
 local function turn_off_lit_screens()
@@ -268,6 +361,7 @@ hl.on("monitor.removed", function(monitor)
     return
   end
   local name = monitor.name
+  remember(monitor)
   log("removed " .. name .. " lit=" .. tostring(monitor.dpms_status))
   if held[name] then
     return
@@ -303,6 +397,18 @@ hl.on("monitor.added", function(monitor)
   end
   local name = monitor.name
   log("added " .. name .. " was_dark=" .. tostring(dark[name] ~= nil))
+  -- Whatever added it (a reload, a cable): a screen that is listed and has no
+  -- picture a moment later is given back until it has one.
+  hl.timer(function()
+    remember_all()
+    local now = listed(name)
+    if now and not sized(now) and not held[name] and not returning[name] then
+      log(name .. " was added with no picture")
+      returning[name] = M.retries
+      save_returning()
+      retry_again()
+    end
+  end, { timeout = M.check_ms, type = "oneshot" })
   if not dark[name] or another_screen_is_lit(name) then
     dark[name] = nil
     return
@@ -336,5 +442,26 @@ do
     end
   end
 end
+
+-- Screens that were being given back when a reload came: carry on.
+do
+  local file = io.open(RETURNING, "r")
+  if file then
+    for line in file:lines() do
+      local name, mode, position, scale, again = line:match("^([%w._-]+)\t([^\t]+)\t([^\t]+)\t([^\t]+)\t([01])$")
+      if name and not held[name] then
+        shape[name] = { mode = mode, position = position, scale = tonumber(scale) or scale }
+        reloaded[name] = again == "1" or nil
+        returning[name] = again == "1" and M.retries_after_reload or M.retries
+        hl.monitor(back(name))
+        log("returned " .. name .. " (after a reload)")
+      end
+    end
+    file:close()
+    save_returning()
+    retry_again()
+  end
+end
+remember_all()
 
 return M

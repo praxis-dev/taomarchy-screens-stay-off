@@ -27,7 +27,9 @@ os.time = function() return clock end
 
 
 -- A fresh Hyprland: screens, the handlers the script registers, what it did.
-local function start(monitors)
+local function start(monitors, after_reload)
+  -- a note of screens being given back belongs to the run before, unless this start is its reload
+  if not after_reload then os.remove(state .. ".returning") end
   local world = { monitors = monitors, handlers = {}, timers = {}, rules = {}, dispatched = {}, commands = {} }
   hl = {
     get_monitors = function() return world.monitors end,
@@ -197,6 +199,41 @@ w.monitors[1].dpms_status = true
 w.tick(500)
 for _ = 1, 11 do w.tick(2000) end
 check("unplugged for real: no reload", #w.commands == 0 and #w.timers == 0)
+
+-- A screen that Hyprland lists again, with no picture (a size of 0).
+local function sized(name, lit, width, height)
+  return { name = name, dpms_status = lit, width = width, height = height, refresh_rate = 60, x = 1280, y = 0, scale = 1 }
+end
+write(dir .. "/cable", "connected\n")
+w = start({ sized("eDP-1", false, 1920, 1200) })
+w.handlers["monitor.removed"](sized("HDMI-A-1", false, 1920, 1080))
+w.monitors[1].dpms_status = true
+w.tick(500)
+check("given back as it was: mode, place and scale", w.last_rule().disabled == false and w.last_rule().mode == "1920x1080@60.00"
+  and w.last_rule().position == "1280x0" and w.last_rule().scale == 1)
+table.insert(w.monitors, sized("HDMI-A-1", true, 0, 0))
+w.tick(2000)
+check("listed with no picture: not taken for back, turned off first", #w.rules == 3 and w.last_rule().disabled == true)
+w.tick(300)
+check("and given back again with its mode", #w.rules == 4 and w.last_rule().disabled == false and w.last_rule().mode == "1920x1080@60.00")
+w.monitors[2].width, w.monitors[2].height = 1920, 1080
+w.tick(2000)
+w.tick(2000)
+check("with a picture: nothing more", #w.rules == 4 and #w.timers == 0 and #w.commands == 0 and not exists(state .. ".returning"))
+
+-- Still no picture after every try: one reload, and the tries go on after it.
+w = start({ sized("eDP-1", true, 1920, 1200), sized("HDMI-A-1", true, 0, 0) })
+w.handlers["monitor.added"](w.monitors[2])
+w.tick(3000)
+check("added with no picture: it is given back", exists(state .. ".returning"))
+for _ = 1, 10 do w.tick(2000); w.tick(300) end
+check("ten tries, no reload yet", #w.commands == 0)
+w.tick(2000)
+check("then one reload", #w.commands == 1 and w.commands[1] == "hyprctl reload" and exists(state .. ".returning"))
+w = start({ sized("eDP-1", true, 1920, 1200), sized("HDMI-A-1", true, 0, 0) }, true)
+check("after the reload it is given back again", w.last_rule().output == "HDMI-A-1" and w.last_rule().disabled == false and #w.timers > 0)
+for _ = 1, 61 do w.tick(2000); w.tick(300) end
+check("and never a second reload", #w.commands == 0 and #w.timers == 0 and not exists(state .. ".returning"))
 
 w = start({ screen("eDP-1", false) })
 w.handlers["monitor.removed"](screen("HDMI-A-1", false))
