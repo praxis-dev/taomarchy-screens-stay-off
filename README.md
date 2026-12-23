@@ -17,10 +17,12 @@ does not take it back when it reconnects. It returns as soon as a screen is
 lit again, by a key press or a mouse move. In between nothing connects or
 disconnects, so the bar and the lock screen are not rebuilt every few seconds.
 
-A monitor in deep sleep may drop off the cable once more as it is woken, and
-then stays dark. So the screen is given back again every two seconds until it
-is there, and after ten tries, if its cable is still connected, by a reload of
-Hyprland's configuration.
+A monitor in deep sleep may drop off the cable once more as it is woken, or
+come back listed but with no picture, and then stays dark. So a screen counts
+as back only when it has a picture. Until then it is given back again every
+two seconds, with the mode, position and scale it had, and a screen that is
+listed but dark is turned off and on again. After ten tries, if its cable is
+still connected, Hyprland's configuration is reloaded once and the tries go on.
 
 On a laptop with its lid closed the external screen is the only one. Omarchy
 then turns the laptop screen on in its place; it is turned off again at once
